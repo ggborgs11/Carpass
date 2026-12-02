@@ -1,0 +1,202 @@
+<?php
+declare(strict_types=1);
+session_start();
+require __DIR__ . '/config.php';
+$pdo = db();
+
+function h($v): string { return htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8'); }
+function user(): ?array { return $_SESSION['user'] ?? null; }
+function require_role(array $roles): void {
+    if (!user() || !in_array(user()['role'], $roles, true)) { http_response_code(403); exit('Access denied.'); }
+}
+function csrf(): string {
+    if (empty($_SESSION['csrf'])) $_SESSION['csrf'] = bin2hex(random_bytes(32));
+    return $_SESSION['csrf'];
+}
+function verify_csrf(): void {
+    if (!hash_equals($_SESSION['csrf'] ?? '', $_POST['csrf'] ?? '')) { http_response_code(419); exit('Invalid security token. Refresh and try again.'); }
+}
+function flash(string $m): void { $_SESSION['flash'] = $m; }
+function notify(PDO $pdo, int $uid, string $message, int $appId): void {
+    $s=$pdo->prepare('INSERT INTO notifications(user_id,message,application_id) VALUES(?,?,?)');
+    $s->execute([$uid,$message,$appId]);
+}
+function availableDrivers(PDO $pdo): array {
+    return $pdo->query("SELECT d.* FROM drivers d LEFT JOIN driver_attendance a ON a.driver_id=d.id AND a.attendance_date=CURDATE() WHERE d.active=1 AND COALESCE(a.status,'present')='present' AND NOT EXISTS (SELECT 1 FROM applications x WHERE x.assigned_driver_id=d.id AND x.status IN ('assigned','outside')) ORDER BY d.driver_name")->fetchAll();
+}
+function availableVehicles(PDO $pdo): array {
+    return $pdo->query("SELECT v.* FROM vehicles v WHERE v.status='available' AND NOT EXISTS (SELECT 1 FROM applications x WHERE x.assigned_vehicle_id=v.id AND x.status IN ('assigned','outside')) ORDER BY v.car_name")->fetchAll();
+}
+
+if (isset($_GET['logout'])) { session_destroy(); header('Location: index.php'); exit; }
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    verify_csrf();
+    $action = $_POST['action'] ?? '';
+    try {
+        if ($action === 'login') {
+            $s=$pdo->prepare('SELECT * FROM users WHERE username=? AND is_active=1 LIMIT 1');
+            $s->execute([trim($_POST['username'] ?? '')]); $u=$s->fetch();
+            if ($u && password_verify($_POST['password'] ?? '', $u['password_hash'])) {
+                session_regenerate_id(true); $_SESSION['user']=['id'=>(int)$u['id'],'name'=>$u['full_name'],'role'=>$u['role'],'department'=>$u['department']];
+                header('Location: index.php'); exit;
+            }
+            flash('Invalid username or password.');
+        } elseif (!user()) {
+            flash('Please sign in first.');
+        } elseif ($action === 'application') {
+            require_role(['user','superadmin','admin','manager']);
+            $dept=trim($_POST['department'] ?? '');
+            $from=trim($_POST['from_location'] ?? '');
+            $to=trim($_POST['destination'] ?? '');
+            $purpose=trim($_POST['purpose'] ?? '');
+            $date=$_POST['application_date'] ?? date('Y-m-d');
+            $time=$_POST['departure_time'] ?? '';
+            if (!$dept || !$from || !$to || !$purpose || !$time) throw new RuntimeException('Complete all required application fields.');
+            $mgr=$pdo->prepare("SELECT id FROM users WHERE role='manager' AND is_active=1 ORDER BY id LIMIT 1"); $mgr->execute(); $managerId=$mgr->fetchColumn() ?: null;
+            $ref='CAR-' . date('ymd') . '-' . strtoupper(bin2hex(random_bytes(3)));
+            $s=$pdo->prepare("INSERT INTO applications(reference_no,requester_id,department,application_date,from_location,destination,purpose,departure_time,gasoline,oil,others,others_detail,manager_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
+            $s->execute([$ref,user()['id'],$dept,$date,$from,$to,$purpose,$time,isset($_POST['gasoline'])?1:0,isset($_POST['oil'])?1:0,isset($_POST['others'])?1:0,trim($_POST['others_detail']??''),$managerId]);
+            $id=(int)$pdo->lastInsertId();
+            $q=$pdo->prepare("SELECT id FROM users WHERE role='manager' AND is_active=1"); $q->execute(); foreach($q->fetchAll(PDO::FETCH_COLUMN) as $mid) notify($pdo,(int)$mid,"New vehicle application {$ref} requires your review.",$id);
+            flash("Application {$ref} submitted for Manager approval.");
+        } elseif ($action === 'decision') {
+            require_role(['manager','superadmin']);
+            $id=(int)$_POST['application_id']; $decision=$_POST['decision']??'';
+            $s=$pdo->prepare("SELECT * FROM applications WHERE id=? AND status='pending_manager'"); $s->execute([$id]); $a=$s->fetch();
+            if (!$a) throw new RuntimeException('Application is no longer pending.');
+            if ($a['manager_id'] && (int)$a['manager_id'] !== user()['id'] && user()['role']!=='superadmin') throw new RuntimeException('This application is assigned to another Manager.');
+            if (!in_array($decision,['approve','reject'],true)) throw new RuntimeException('Invalid decision.');
+            $status=$decision==='approve'?'pending_admin':'rejected';
+            $remarks=trim($_POST['manager_remarks']??'');
+            $q=$pdo->prepare('UPDATE applications SET status=?,manager_remarks=?,manager_decision_at=NOW() WHERE id=?');
+            $q->execute([$status,$remarks,$id]);
+            if ($decision==='approve') {
+                $admins=$pdo->query("SELECT id FROM users WHERE role IN ('admin','superadmin') AND is_active=1")->fetchAll(PDO::FETCH_COLUMN);
+                foreach($admins as $aid) notify($pdo,(int)$aid,"Application {$a['reference_no']} approved by Manager; vehicle assignment required.",$id);
+            } else notify($pdo,(int)$a['requester_id'],"Application {$a['reference_no']} was rejected. ".$remarks,$id);
+            flash('Manager decision saved.');
+        } elseif ($action === 'assign') {
+            require_role(['admin','superadmin']);
+            $id=(int)$_POST['application_id']; $driver=(int)$_POST['driver_id']; $vehicle=(int)$_POST['vehicle_id'];
+            $s=$pdo->prepare("SELECT * FROM applications WHERE id=? AND status='pending_admin'"); $s->execute([$id]); $a=$s->fetch();
+            if (!$a) throw new RuntimeException('Application is not awaiting assignment.');
+            $ds=$pdo->prepare("SELECT d.id FROM drivers d LEFT JOIN driver_attendance atd ON atd.driver_id=d.id AND atd.attendance_date=CURDATE() WHERE d.id=? AND d.active=1 AND COALESCE(atd.status,'present')='present' AND NOT EXISTS(SELECT 1 FROM applications x WHERE x.assigned_driver_id=d.id AND x.status IN ('assigned','outside'))");
+            $ds->execute([$driver]); if (!$ds->fetchColumn()) throw new RuntimeException('Selected driver is not available or present.');
+            $vs=$pdo->prepare("SELECT id FROM vehicles v WHERE id=? AND status='available' AND NOT EXISTS(SELECT 1 FROM applications x WHERE x.assigned_vehicle_id=v.id AND x.status IN ('assigned','outside'))");
+            $vs->execute([$vehicle]); if (!$vs->fetchColumn()) throw new RuntimeException('Selected vehicle is not available.');
+            $q=$pdo->prepare("UPDATE applications SET assigned_driver_id=?,assigned_vehicle_id=?,assigned_by=?,assigned_at=NOW(),status='assigned' WHERE id=?");
+            $q->execute([$driver,$vehicle,user()['id'],$id]);
+            notify($pdo,(int)$a['requester_id'],"Your application {$a['reference_no']} has been assigned a vehicle and driver.",$id);
+            $guards=$pdo->query("SELECT id FROM users WHERE role IN ('guard','superadmin') AND is_active=1")->fetchAll(PDO::FETCH_COLUMN);
+            foreach($guards as $gid) notify($pdo,(int)$gid,"Vehicle assignment {$a['reference_no']} is ready for Gate Out.",$id);
+            flash('Vehicle and driver assigned. Request is now visible to Guard.');
+        } elseif ($action === 'gate_out') {
+            require_role(['guard','admin','superadmin']);
+            $id=(int)$_POST['application_id']; $km=(float)$_POST['gate_out_km'];
+            if ($km<0) throw new RuntimeException('Enter a valid odometer reading.');
+            $s=$pdo->prepare("UPDATE applications SET status='outside',gate_out_time=NOW(),gate_out_km=?,gate_out_by=? WHERE id=? AND status='assigned'");
+            $s->execute([$km,user()['id'],$id]); if (!$s->rowCount()) throw new RuntimeException('Request is not awaiting Gate Out.');
+            $q=$pdo->prepare('SELECT assigned_driver_id FROM applications WHERE id=?');$q->execute([$id]);$did=(int)$q->fetchColumn();
+            $att=$pdo->prepare("INSERT INTO driver_attendance(driver_id,attendance_date,status,updated_by) VALUES(?,CURDATE(),'on_trip',?) ON DUPLICATE KEY UPDATE status='on_trip',updated_by=VALUES(updated_by)");
+            $att->execute([$did,user()['id']]);
+            flash('Gate Out recorded. Vehicle is now marked outside.');
+        } elseif ($action === 'gate_in') {
+            require_role(['guard','admin','superadmin']);
+            $id=(int)$_POST['application_id']; $km=(float)$_POST['gate_in_km'];
+            $s=$pdo->prepare("SELECT * FROM applications WHERE id=? AND status='outside'");$s->execute([$id]);$a=$s->fetch();
+            if (!$a) throw new RuntimeException('Vehicle is not currently outside for this request.');
+            if ($km<(float)$a['gate_out_km']) throw new RuntimeException('Arrival odometer cannot be lower than departure odometer.');
+            $q=$pdo->prepare("UPDATE applications SET status='completed',gate_in_time=NOW(),gate_in_km=?,gate_in_by=? WHERE id=?");
+            $q->execute([$km,user()['id'],$id]);
+            $att=$pdo->prepare("INSERT INTO driver_attendance(driver_id,attendance_date,status,updated_by) VALUES(?,CURDATE(),'present',?) ON DUPLICATE KEY UPDATE status='present',updated_by=VALUES(updated_by)");
+            $att->execute([(int)$a['assigned_driver_id'],user()['id']]);
+            notify($pdo,(int)$a['requester_id'],"Vehicle trip {$a['reference_no']} has been completed.",$id);
+            flash('Gate In recorded. Trip completed and vehicle/driver released.');
+        } elseif ($action === 'add_vehicle') {
+            require_role(['admin','superadmin']);
+            $s=$pdo->prepare('INSERT INTO vehicles(car_name,brand,model_year,plate_no,vehicle_type,fuel_type) VALUES(?,?,?,?,?,?)');
+            $s->execute([trim($_POST['car_name']),trim($_POST['brand']??''),trim($_POST['model_year']??''),strtoupper(trim($_POST['plate_no'])),trim($_POST['vehicle_type']??''),trim($_POST['fuel_type']??'')]);
+            flash('Vehicle registered.');
+        } elseif ($action === 'vehicle_status') {
+            require_role(['admin','superadmin']);
+            $s=$pdo->prepare("UPDATE vehicles SET status=? WHERE id=?");$s->execute([$_POST['vehicle_status'],(int)$_POST['vehicle_id']]);flash('Vehicle status updated.');
+        } elseif ($action === 'add_driver') {
+            require_role(['admin','superadmin']);
+            $s=$pdo->prepare('INSERT INTO drivers(driver_name,employee_id,contact_no,license_no,license_expiry) VALUES(?,?,?,?,?)');
+            $s->execute([trim($_POST['driver_name']),trim($_POST['employee_id']??''),trim($_POST['contact_no']??''),trim($_POST['license_no']??''),$_POST['license_expiry']?:null]);
+            flash('Driver registered.');
+        } elseif ($action === 'attendance') {
+            require_role(['admin','superadmin']);
+            $s=$pdo->prepare("INSERT INTO driver_attendance(driver_id,attendance_date,status,remarks,updated_by) VALUES(?,CURDATE(),?,?,?) ON DUPLICATE KEY UPDATE status=VALUES(status),remarks=VALUES(remarks),updated_by=VALUES(updated_by)");
+            $s->execute([(int)$_POST['driver_id'],$_POST['attendance_status'],trim($_POST['remarks']??''),user()['id']]);flash('Driver attendance updated.');
+        } elseif ($action === 'add_user') {
+            require_role(['superadmin']);
+            $role=$_POST['role']??'user';
+            if (!in_array($role,['user','manager','admin','guard','superadmin'],true)) throw new RuntimeException('Invalid role.');
+            $s=$pdo->prepare('INSERT INTO users(full_name,username,password_hash,role,department,manager_id) VALUES(?,?,?,?,?,?)');
+            $s->execute([trim($_POST['full_name']),trim($_POST['username']),password_hash($_POST['password'],PASSWORD_DEFAULT),$role,trim($_POST['department']??''),($_POST['manager_id']??'')?:null]);flash('User account created.');
+        } elseif ($action === 'mark_read') {
+            $s=$pdo->prepare('UPDATE notifications SET is_read=1 WHERE user_id=?');$s->execute([user()['id']]);flash('Notifications marked as read.');
+        }
+    } catch (Throwable $e) { flash($e instanceof PDOException ? 'Unable to save. Check required fields and ensure the selected record is unique.' : $e->getMessage()); }
+    header('Location: index.php'); exit;
+}
+
+$me=user();
+$flash=$_SESSION['flash']??'';unset($_SESSION['flash']);
+if (!$me):
+?><!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Carpass Login</title><style>body{font:15px Arial;background:#f2f5f9;display:grid;place-items:center;min-height:100vh;margin:0}.panel{background:white;padding:32px;border-radius:15px;width:min(390px,90%);box-shadow:0 10px 35px #152b4518}input,button{width:100%;box-sizing:border-box;padding:12px;margin:8px 0;border:1px solid #ccd4df;border-radius:8px}button{background:#173b67;color:white;border:0;font-weight:bold}.msg{color:#b42318}</style></head><body><div class="panel"><h2>Yumex Vehicle Management</h2><p>Authority to Use Vehicle</p><?php if($flash):?><p class="msg"><?=h($flash)?></p><?php endif;?><form method="post"><input type="hidden" name="csrf" value="<?=h(csrf())?>"><input type="hidden" name="action" value="login"><input name="username" placeholder="Username" required><input type="password" name="password" placeholder="Password" required><button>Sign In</button></form></div></body></html><?php exit; endif;
+
+$role=$me['role']; $today=date('Y-m-d');
+$notifications=$pdo->prepare('SELECT * FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 8');$notifications->execute([$me['id']]);$notifs=$notifications->fetchAll();
+$appsSql="SELECT a.*,u.full_name requester,d.driver_name,v.car_name,v.plate_no FROM applications a JOIN users u ON u.id=a.requester_id LEFT JOIN drivers d ON d.id=a.assigned_driver_id LEFT JOIN vehicles v ON v.id=a.assigned_vehicle_id";
+if ($role==='user') {$s=$pdo->prepare($appsSql.' WHERE a.requester_id=? ORDER BY a.created_at DESC');$s->execute([$me['id']]);$apps=$s->fetchAll();}
+elseif($role==='manager') {$s=$pdo->prepare($appsSql." WHERE a.status='pending_manager' AND (a.manager_id=? OR a.manager_id IS NULL) ORDER BY a.created_at");$s->execute([$me['id']]);$apps=$s->fetchAll();}
+elseif($role==='guard') {$apps=$pdo->query($appsSql." WHERE a.status IN ('assigned','outside') ORDER BY a.created_at")->fetchAll();}
+else {$apps=$pdo->query($appsSql.' ORDER BY a.created_at DESC LIMIT 250')->fetchAll();}
+$vehicles=$pdo->query('SELECT * FROM vehicles ORDER BY car_name')->fetchAll();
+$drivers=$pdo->query('SELECT d.*,COALESCE(a.status,"present") attendance FROM drivers d LEFT JOIN driver_attendance a ON a.driver_id=d.id AND a.attendance_date=CURDATE() ORDER BY d.driver_name')->fetchAll();
+$outside=(int)$pdo->query("SELECT COUNT(*) FROM applications WHERE status='outside'")->fetchColumn();
+$availV=count(availableVehicles($pdo));$present=(int)$pdo->query("SELECT COUNT(*) FROM drivers d LEFT JOIN driver_attendance a ON a.driver_id=d.id AND a.attendance_date=CURDATE() WHERE d.active=1 AND COALESCE(a.status,'present')='present'")->fetchColumn();
+$absent=(int)$pdo->query("SELECT COUNT(*) FROM driver_attendance WHERE attendance_date=CURDATE() AND status='absent'")->fetchColumn();
+$pendingMgr=(int)$pdo->query("SELECT COUNT(*) FROM applications WHERE status='pending_manager'")->fetchColumn();
+$pendingAdmin=(int)$pdo->query("SELECT COUNT(*) FROM applications WHERE status='pending_admin'")->fetchColumn();
+?><!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title><?=h(APP_NAME)?></title><style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f8;color:#1d2939;font:14px Arial,sans-serif}.top{background:#173b67;color:white;padding:17px 24px;display:flex;justify-content:space-between;align-items:center}.wrap{max-width:1400px;margin:22px auto;padding:0 18px}.tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:18px}.tabs a{background:white;padding:10px 13px;border-radius:8px;color:#173b67;text-decoration:none;border:1px solid #dce2ea}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px}.card{background:white;border:1px solid #e2e7ee;border-radius:12px;padding:17px;margin-bottom:16px}.metric{font-size:28px;font-weight:bold;margin:8px 0}.muted{color:#667085}.row{display:flex;gap:12px;flex-wrap:wrap}.field{flex:1;min-width:180px}label{display:block;font-weight:bold;margin:9px 0 5px}input,select,textarea{width:100%;padding:10px;border:1px solid #cfd6e0;border-radius:7px;background:white}textarea{min-height:75px}button,.btn{display:inline-block;border:0;border-radius:7px;padding:10px 14px;background:#173b67;color:white;cursor:pointer;text-decoration:none;margin-top:8px}button.danger{background:#b42318}button.secondary{background:#667085}.msg{background:#fff4e5;padding:12px;border-radius:8px;margin-bottom:14px}.tablewrap{overflow:auto}table{width:100%;border-collapse:collapse;background:white}th,td{text-align:left;padding:10px;border-bottom:1px solid #eaecf0;vertical-align:top}th{background:#f8fafc;white-space:nowrap}.pill{display:inline-block;padding:4px 8px;border-radius:20px;background:#eef2f6;font-size:12px}.green{background:#dcfae6}.yellow{background:#fef0c7}.red{background:#fee4e2}.blue{background:#dbeafe}.check{display:inline-flex;align-items:center;gap:6px;margin-right:18px}.check input{width:auto}.small{font-size:12px}@media(max-width:650px){.top{padding:14px;display:block}.wrap{padding:0 10px}}
+</style></head><body>
+<header class="top"><div><strong>YUMEX PHILIPPINES CORPORATION</strong><div class="small">GENERAL AFFAIRS DEPARTMENT · AUTHORITY TO USE VEHICLE</div></div><div><?=h($me['name'])?> · <?=h(strtoupper($role))?> &nbsp; <a style="color:white" href="?logout=1">Logout</a></div></header>
+<main class="wrap">
+<?php if($flash):?><div class="msg"><?=h($flash)?></div><?php endif;?>
+<nav class="tabs"><a href="#dashboard">Dashboard</a><?php if(in_array($role,['user','manager','admin','superadmin'])):?><a href="#application">New Application</a><?php endif;?><?php if(in_array($role,['admin','superadmin'])):?><a href="#fleet">Vehicles</a><a href="#drivers">Drivers & Attendance</a><a href="#reports">Reports</a><?php endif;?><?php if($role==='superadmin'):?><a href="#users">User Accounts</a><?php endif;?><a href="#notifications">Notifications (<?=count(array_filter($notifs,fn($n)=>!$n['is_read']))?>)</a></nav>
+<section id="dashboard"><div class="grid">
+<?php if(in_array($role,['admin','superadmin'])):?>
+<div class="card"><div class="muted">Vehicles Outside</div><div class="metric"><?=$outside?></div></div><div class="card"><div class="muted">Available Vehicles</div><div class="metric"><?=$availV?></div></div><div class="card"><div class="muted">Drivers Present</div><div class="metric"><?=$present?></div></div><div class="card"><div class="muted">Drivers Absent</div><div class="metric"><?=$absent?></div></div><div class="card"><div class="muted">Pending Manager Approval</div><div class="metric"><?=$pendingMgr?></div></div><div class="card"><div class="muted">Pending Admin Assignment</div><div class="metric"><?=$pendingAdmin?></div></div>
+<?php else:?><div class="card"><div class="muted">My / Assigned Applications</div><div class="metric"><?=count($apps)?></div></div><?php endif;?>
+</div>
+<div class="card"><h3><?= $role==='manager'?'Applications Awaiting Your Review':($role==='guard'?'Gate Out / Gate In Queue':($role==='user'?'My Applications':'Vehicle Applications & Live Status'))?></h3><div class="tablewrap"><table><thead><tr><th>Reference / Date</th><th>Requester / Department</th><th>Route / Purpose</th><th>Departure</th><th>Vehicle / Driver</th><th>Status</th><th>Action</th></tr></thead><tbody>
+<?php foreach($apps as $a):?><tr><td><strong><?=h($a['reference_no'])?></strong><br><?=h($a['application_date'])?></td><td><?=h($a['requester'])?><br><span class="muted"><?=h($a['department'])?></span></td><td><?=h($a['from_location'])?> → <?=h($a['destination'])?><br><span class="muted"><?=h($a['purpose'])?></span></td><td><?=h(substr($a['departure_time'],0,5))?></td><td><?=h($a['car_name']??'Not assigned')?> <?=h($a['plate_no']??'')?><br><?=h($a['driver_name']??'')?></td><td><span class="pill <?=in_array($a['status'],['completed','pending_admin'])?'green':(in_array($a['status'],['rejected','cancelled'])?'red':'yellow')?>"><?=h(str_replace('_',' ',$a['status']))?></span><?php if($a['manager_remarks']):?><div class="small muted">Manager: <?=h($a['manager_remarks'])?></div><?php endif;?></td><td>
+<?php if(in_array($role,['manager','superadmin']) && $a['status']==='pending_manager'):?><form method="post"><input type="hidden" name="csrf" value="<?=h(csrf())?>"><input type="hidden" name="action" value="decision"><input type="hidden" name="application_id" value="<?=$a['id']?>"><input name="manager_remarks" placeholder="Optional remarks"><button name="decision" value="approve">Approve</button><button class="danger" name="decision" value="reject">Reject</button></form>
+<?php elseif(in_array($role,['admin','superadmin']) && $a['status']==='pending_admin'):?><form method="post"><input type="hidden" name="csrf" value="<?=h(csrf())?>"><input type="hidden" name="action" value="assign"><input type="hidden" name="application_id" value="<?=$a['id']?>"><select name="driver_id" required><option value="">Select available driver</option><?php foreach(availableDrivers($pdo) as $d):?><option value="<?=$d['id']?>"><?=h($d['driver_name'])?></option><?php endforeach;?></select><select name="vehicle_id" required><option value="">Select available vehicle</option><?php foreach(availableVehicles($pdo) as $v):?><option value="<?=$v['id']?>"><?=h($v['car_name'].' / '.$v['plate_no'])?></option><?php endforeach;?></select><button>Assign & Send to Guard</button></form>
+<?php elseif(in_array($role,['guard','admin','superadmin']) && $a['status']==='assigned'):?><form method="post"><input type="hidden" name="csrf" value="<?=h(csrf())?>"><input type="hidden" name="action" value="gate_out"><input type="hidden" name="application_id" value="<?=$a['id']?>"><input type="number" step="0.1" min="0" name="gate_out_km" placeholder="Starting KM" required><button>Confirm Gate Out</button></form>
+<?php elseif(in_array($role,['guard','admin','superadmin']) && $a['status']==='outside'):?><div class="small">Out: <?=h($a['gate_out_time'])?><br>Start KM: <?=h($a['gate_out_km'])?></div><form method="post"><input type="hidden" name="csrf" value="<?=h(csrf())?>"><input type="hidden" name="action" value="gate_in"><input type="hidden" name="application_id" value="<?=$a['id']?>"><input type="number" step="0.1" min="0" name="gate_in_km" placeholder="Ending KM" required><button>Confirm Gate In</button></form>
+<?php else:?><span class="muted">—</span><?php endif;?></td></tr><?php endforeach; if(!$apps):?><tr><td colspan="7" class="muted">No applications to display.</td></tr><?php endif;?></tbody></table></div></div></section>
+
+<?php if(in_array($role,['user','manager','admin','superadmin'])):?>
+<section id="application" class="card"><h3>Authority to Use Vehicle – New Application</h3><div class="muted small">Complete the application fields. Vehicle, Authorized Driver and Plate No. will be assigned by Admin after Manager approval.</div><form method="post"><input type="hidden" name="csrf" value="<?=h(csrf())?>"><input type="hidden" name="action" value="application">
+<div class="row"><div class="field"><label>Requesting Division / Department</label><input name="department" value="<?=h($me['department']??'')?>" required></div><div class="field"><label>Date of Application</label><input type="date" name="application_date" value="<?=$today?>" required></div><div class="field"><label>Prepared By</label><input value="<?=h($me['name'])?>" disabled></div></div>
+<div class="row"><div class="field"><label>FROM</label><input name="from_location" placeholder="Starting location" required></div><div class="field"><label>TO / Destination</label><input name="destination" placeholder="Destination" required></div></div>
+<label>Purpose / Remarks</label><textarea name="purpose" required placeholder="Reason for the trip / transportation request"></textarea>
+<div class="row"><div class="field"><label>Departure Time</label><input type="time" name="departure_time" required></div></div>
+<label>Requirements</label><label class="check"><input type="checkbox" name="gasoline" value="1"> Gasoline</label><label class="check"><input type="checkbox" name="oil" value="1"> Oil</label><label class="check"><input type="checkbox" name="others" value="1" id="othercheck"> Others</label><input name="others_detail" id="otherdetail" placeholder="Specify other requirements"><button>Submit Application</button></form></section><?php endif;?>
+
+<?php if(in_array($role,['admin','superadmin'])):?>
+<section id="fleet" class="card"><h3>Vehicle Registration</h3><form method="post"><input type="hidden" name="csrf" value="<?=h(csrf())?>"><input type="hidden" name="action" value="add_vehicle"><div class="row"><div class="field"><label>Car Name / Model</label><input name="car_name" required></div><div class="field"><label>Brand</label><input name="brand"></div><div class="field"><label>Year Model</label><input name="model_year"></div><div class="field"><label>Plate No.</label><input name="plate_no" required></div></div><div class="row"><div class="field"><label>Vehicle Type</label><input name="vehicle_type" placeholder="SUV, Sedan, Van, Pickup"></div><div class="field"><label>Fuel Type</label><select name="fuel_type"><option>Gasoline</option><option>Diesel</option><option>Hybrid</option><option>Electric</option></select></div></div><button>Register Vehicle</button></form><div class="tablewrap"><table><tr><th>Vehicle</th><th>Plate</th><th>Type / Fuel</th><th>Status</th><th>Update</th></tr><?php foreach($vehicles as $v):?><tr><td><?=h($v['car_name'])?> <?=h($v['brand'])?></td><td><?=h($v['plate_no'])?></td><td><?=h($v['vehicle_type'])?> / <?=h($v['fuel_type'])?></td><td><?=h($v['status'])?></td><td><form method="post"><input type="hidden" name="csrf" value="<?=h(csrf())?>"><input type="hidden" name="action" value="vehicle_status"><input type="hidden" name="vehicle_id" value="<?=$v['id']?>"><select name="vehicle_status"><option value="available">Available</option><option value="maintenance">Maintenance</option><option value="inactive">Inactive</option></select><button class="secondary">Save</button></form></td></tr><?php endforeach;?></table></div></section>
+<section id="drivers" class="card"><h3>Driver Registration & Attendance</h3><form method="post"><input type="hidden" name="csrf" value="<?=h(csrf())?>"><input type="hidden" name="action" value="add_driver"><div class="row"><div class="field"><label>Driver Name</label><input name="driver_name" required></div><div class="field"><label>Employee ID</label><input name="employee_id"></div><div class="field"><label>Contact Number</label><input name="contact_no"></div><div class="field"><label>License Number</label><input name="license_no"></div><div class="field"><label>License Expiration</label><input type="date" name="license_expiry"></div></div><button>Register Driver</button></form><div class="tablewrap"><table><tr><th>Driver</th><th>Employee ID</th><th>License Expiry</th><th>Today's Attendance</th><th>Update Attendance</th></tr><?php foreach($drivers as $d):?><tr><td><?=h($d['driver_name'])?></td><td><?=h($d['employee_id'])?></td><td><?=h($d['license_expiry'])?></td><td><?=h($d['attendance'])?></td><td><form method="post"><input type="hidden" name="csrf" value="<?=h(csrf())?>"><input type="hidden" name="action" value="attendance"><input type="hidden" name="driver_id" value="<?=$d['id']?>"><select name="attendance_status"><?php foreach(['present','absent','on_trip','off_duty','leave'] as $st):?><option value="<?=$st?>" <?=$d['attendance']===$st?'selected':''?>><?=ucwords(str_replace('_',' ',$st))?></option><?php endforeach;?></select><input name="remarks" placeholder="Optional remarks"><button class="secondary">Save</button></form></td></tr><?php endforeach;?></table></div></section>
+<section id="reports" class="card"><h3>Trip History / Reports</h3><div class="tablewrap"><table><tr><th>Reference</th><th>Requester</th><th>Vehicle / Driver</th><th>Gate Out</th><th>Gate In</th><th>KM Out</th><th>KM In</th><th>Distance</th></tr><?php $hist=$pdo->query($appsSql." WHERE a.status='completed' ORDER BY a.gate_in_time DESC LIMIT 500")->fetchAll();foreach($hist as $x):?><tr><td><?=h($x['reference_no'])?></td><td><?=h($x['requester'])?></td><td><?=h($x['car_name'].' / '.$x['driver_name'])?></td><td><?=h($x['gate_out_time'])?></td><td><?=h($x['gate_in_time'])?></td><td><?=h($x['gate_out_km'])?></td><td><?=h($x['gate_in_km'])?></td><td><?=h(number_format((float)$x['gate_in_km']-(float)$x['gate_out_km'],1))?> KM</td></tr><?php endforeach;?></table></div><button onclick="window.print()">Print Report</button></section>
+<?php endif;?>
+
+<?php if($role==='superadmin'):?><section id="users" class="card"><h3>User Account Management</h3><form method="post"><input type="hidden" name="csrf" value="<?=h(csrf())?>"><input type="hidden" name="action" value="add_user"><div class="row"><div class="field"><label>Full Name</label><input name="full_name" required></div><div class="field"><label>Username</label><input name="username" required></div><div class="field"><label>Temporary Password</label><input type="password" name="password" minlength="10" required></div><div class="field"><label>Role</label><select name="role"><?php foreach(['user','manager','admin','guard','superadmin'] as $r):?><option value="<?=$r?>"><?=$r?></option><?php endforeach;?></select></div><div class="field"><label>Department</label><input name="department"></div></div><button>Create Account</button></form></section><?php endif;?>
+
+<section id="notifications" class="card"><h3>Notifications</h3><form method="post"><input type="hidden" name="csrf" value="<?=h(csrf())?>"><input type="hidden" name="action" value="mark_read"><button class="secondary">Mark All as Read</button></form><?php foreach($notifs as $n):?><p><span class="pill <?=$n['is_read']?'':'blue'?>"><?=$n['is_read']?'Read':'New'?></span> <?=h($n['message'])?> <span class="muted small"><?=h($n['created_at'])?></span></p><?php endforeach;?></section>
+</main><script>const oc=document.getElementById('othercheck'),od=document.getElementById('otherdetail');if(oc&&od){const sync=()=>od.disabled=!oc.checked;oc.addEventListener('change',sync);sync();}</script></body></html>
