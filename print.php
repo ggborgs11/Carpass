@@ -4,17 +4,17 @@ session_start();
 require __DIR__ . '/config.php';
 if (empty($_SESSION['user'])) { http_response_code(403); exit('Please sign in.'); }
 $pdo=db(); $me=$_SESSION['user'];
-$raw=$_GET['ids']??[];
+$raw=$_POST['ids']??($_GET['ids']??[]);
 if (!is_array($raw)) $raw=[$raw];
 if (!$raw && isset($_GET['id'])) $raw=[$_GET['id']];
 $ids=[];
 foreach($raw as $value){$n=filter_var($value,FILTER_VALIDATE_INT);if($n!==false && $n>0 && !in_array($n,$ids,true))$ids[]=$n;}
 $ids=array_slice($ids,0,4);
-if (!$ids) { http_response_code(400); exit('Select at least one application form to print.'); }
+if (!$ids) { http_response_code(400); exit('No application IDs were received. Return to History, tick the forms you want, then click Print Selected Forms.'); }
 $marks=implode(',',array_fill(0,count($ids),'?'));
 $s=$pdo->prepare("SELECT a.*,u.full_name requester,d.driver_name,v.car_name,v.plate_no,m.full_name manager_name,ab.full_name admin_name,go.full_name guard_out_name,gi.full_name guard_in_name FROM applications a JOIN users u ON u.id=a.requester_id LEFT JOIN drivers d ON d.id=a.assigned_driver_id LEFT JOIN vehicles v ON v.id=a.assigned_vehicle_id LEFT JOIN users m ON m.id=a.manager_id LEFT JOIN users ab ON ab.id=a.assigned_by LEFT JOIN users go ON go.id=a.gate_out_by LEFT JOIN users gi ON gi.id=a.gate_in_by WHERE a.id IN ($marks)");
 $s->execute($ids); $rows=$s->fetchAll();
-if (!$rows) { http_response_code(404); exit('No selected applications were found.'); }
+if (!$rows) { http_response_code(404); exit('No selected applications were found. Selected application IDs: '.htmlspecialchars(implode(', ',$ids),ENT_QUOTES,'UTF-8')); }
 $byId=[];foreach($rows as $row){$byId[(int)$row['id']]=$row;}
 $forms=[];foreach($ids as $wanted){if(isset($byId[$wanted]))$forms[]=$byId[$wanted];}
 foreach($forms as $a){
