@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="331" height="102" viewBox="0 0 331 102">
+<g fill="none" stroke-linecap="square">
+<path d="M13 13 L29 13 L52 52" stroke="#e31b35" stroke-width="12"/>
+<path d="M42 13 L27 91" stroke="#0b4fa3" stroke-width="9"/>
+<path d="M55 13 L40 91" stroke="#0b4fa3" stroke-width="8"/>
+<path d="M68 13 L53 91" stroke="#0b4fa3" stroke-width="8"/>
+</g>
+<text x="78" y="83" font-family="Arial,Helvetica,sans-serif" font-size="88" font-weight="700" letter-spacing="-5" fill="#0b4fa3">UMEX</text>
+</svg>
