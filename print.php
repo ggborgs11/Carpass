@@ -68,8 +68,8 @@ body{font:7px Arial,sans-serif;color:#111;margin:0;background:#fff}
 .actions{display:flex;justify-content:center;align-items:center;gap:8px;margin:10px auto;flex-wrap:wrap}
 .actions button{border:0;border-radius:5px;padding:8px 15px;background:#65afe8;color:#12395c;font-weight:bold;cursor:pointer}
 .actions .count{font-weight:bold;padding:0 8px}
-.sheet{height:291mm;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr));gap:2mm}
-.copy{width:100%;min-width:0;height:144.5mm;border:.35mm solid #333;padding:2.2mm;position:relative;overflow:hidden;break-inside:avoid}
+.sheet{width:204mm;min-height:291mm;height:auto;display:grid !important;grid-template-columns:repeat(2,minmax(0,1fr)) !important;grid-auto-rows:144.5mm;grid-auto-flow:row;align-content:start;gap:2mm}
+.copy{display:block !important;grid-column:auto;grid-row:auto;width:100%;min-width:0;height:144.5mm;border:.35mm solid #333;padding:2.2mm;position:relative;overflow:hidden;break-inside:avoid}
 .copy:before{content:'';position:absolute;inset:0;background:url('assets/yumex-logo.svg') center 58%/70% auto no-repeat;opacity:.035;pointer-events:none}
 .copy>*{position:relative}
 .head{display:grid;grid-template-columns:24mm 1fr 20mm;gap:1mm;align-items:center;border-bottom:.25mm solid #777;padding-bottom:1.2mm}
@@ -89,7 +89,7 @@ body{font:7px Arial,sans-serif;color:#111;margin:0;background:#fff}
 .sign strong{font-size:6.5px}
 .foot{display:flex;justify-content:space-between;border-top:.2mm solid #aaa;padding-top:1mm;margin-top:1mm;font-size:5.5px}
 @media screen{body{background:#e9f2f9}.sheet{max-width:210mm;margin:0 auto;background:white;box-shadow:0 2px 14px #0002}}
-@media print{.actions{display:none}.sheet{width:204mm;height:291mm}.copy{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+@media print{@page{size:A4 portrait;margin:3mm}.actions{display:none !important}.sheet{display:grid !important;width:204mm !important;min-height:291mm;height:auto !important;grid-template-columns:repeat(2,minmax(0,1fr)) !important;grid-auto-rows:144.5mm;grid-auto-flow:row;gap:2mm;margin:0;padding:0}.copy{display:block !important;grid-column:auto;grid-row:auto;width:100% !important;height:144.5mm !important;min-height:144.5mm;break-inside:avoid;page-break-inside:avoid;print-color-adjust:exact;-webkit-print-color-adjust:exact}}
 </style></head><body>
 <div class="actions"><span class="count">Loaded <?=count($forms)?> of <?=count($ids)?> selected</span><button type="button" onclick="if(history.length>1){history.back()}else{location.href='index.php?page=history'}">Back</button><button type="button" id="minusForms" aria-label="Print fewer forms">−</button><span class="count" id="formCount"><?=count($forms)?> form(s)</span><button type="button" id="plusForms" aria-label="Print more forms">+</button><button type="button" onclick="window.print()">Print</button><span class="count">Maximum 4 different forms · no duplicates</span></div>
 <main class="sheet" id="printSheet"><?php foreach($forms as $i=>$a) renderVehicleForm($a,$i+1,count($forms)); ?></main>
