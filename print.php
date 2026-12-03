@@ -11,12 +11,15 @@ $ids=[];
 foreach($raw as $value){$n=filter_var($value,FILTER_VALIDATE_INT);if($n!==false && $n>0 && !in_array($n,$ids,true))$ids[]=$n;}
 $ids=array_slice($ids,0,4);
 if (!$ids) { http_response_code(400); exit('No application IDs were received. Return to History, tick the forms you want, then click Print Selected Forms.'); }
-$marks=implode(',',array_fill(0,count($ids),'?'));
-$s=$pdo->prepare("SELECT a.*,u.full_name requester,d.driver_name,v.car_name,v.plate_no,m.full_name manager_name,ab.full_name admin_name,go.full_name guard_out_name,gi.full_name guard_in_name FROM applications a JOIN users u ON u.id=a.requester_id LEFT JOIN drivers d ON d.id=a.assigned_driver_id LEFT JOIN vehicles v ON v.id=a.assigned_vehicle_id LEFT JOIN users m ON m.id=a.manager_id LEFT JOIN users ab ON ab.id=a.assigned_by LEFT JOIN users go ON go.id=a.gate_out_by LEFT JOIN users gi ON gi.id=a.gate_in_by WHERE a.id IN ($marks)");
-$s->execute($ids); $rows=$s->fetchAll();
-if (!$rows) { http_response_code(404); exit('No selected applications were found. Selected application IDs: '.htmlspecialchars(implode(', ',$ids),ENT_QUOTES,'UTF-8')); }
-$byId=[];foreach($rows as $row){$byId[(int)$row['id']]=$row;}
-$forms=[];foreach($ids as $wanted){if(isset($byId[$wanted]))$forms[]=$byId[$wanted];}
+$one=$pdo->prepare("SELECT a.*,u.full_name requester,d.driver_name,v.car_name,v.plate_no,m.full_name manager_name,ab.full_name admin_name,go.full_name guard_out_name,gi.full_name guard_in_name FROM applications a JOIN users u ON u.id=a.requester_id LEFT JOIN drivers d ON d.id=a.assigned_driver_id LEFT JOIN vehicles v ON v.id=a.assigned_vehicle_id LEFT JOIN users m ON m.id=a.manager_id LEFT JOIN users ab ON ab.id=a.assigned_by LEFT JOIN users go ON go.id=a.gate_out_by LEFT JOIN users gi ON gi.id=a.gate_in_by WHERE a.id=? LIMIT 1");
+$forms=[];
+$missingIds=[];
+foreach($ids as $wanted){
+ $one->execute([$wanted]);
+ $record=$one->fetch(PDO::FETCH_ASSOC);
+ if($record){$forms[]=$record;}else{$missingIds[]=$wanted;}
+}
+if (!$forms) { http_response_code(404); exit('No selected applications were found. IDs received: '.htmlspecialchars(implode(', ',$ids),ENT_QUOTES,'UTF-8')); }
 foreach($forms as $a){
  if ($me['role']==='user' && (int)$a['requester_id']!==(int)$me['id']) { http_response_code(403); exit('Access denied.'); }
  if ($me['role']==='manager' && $a['manager_id'] && (int)$a['manager_id']!==(int)$me['id']) { http_response_code(403); exit('Access denied.'); }
@@ -88,7 +91,7 @@ body{font:7px Arial,sans-serif;color:#111;margin:0;background:#fff}
 @media screen{body{background:#e9f2f9}.sheet{max-width:210mm;margin:0 auto;background:white;box-shadow:0 2px 14px #0002}}
 @media print{.actions{display:none}.sheet{width:204mm;height:291mm}.copy{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
 </style></head><body>
-<div class="actions"><button type="button" onclick="if(history.length>1){history.back()}else{location.href='index.php?page=history'}">Back</button><button type="button" id="minusForms" aria-label="Print fewer forms">−</button><span class="count" id="formCount"><?=count($forms)?> form(s)</span><button type="button" id="plusForms" aria-label="Print more forms">+</button><button type="button" onclick="window.print()">Print</button><span class="count">Maximum 4 different forms · no duplicates</span></div>
+<div class="actions"><span class="count">Loaded <?=count($forms)?> of <?=count($ids)?> selected</span><button type="button" onclick="if(history.length>1){history.back()}else{location.href='index.php?page=history'}">Back</button><button type="button" id="minusForms" aria-label="Print fewer forms">−</button><span class="count" id="formCount"><?=count($forms)?> form(s)</span><button type="button" id="plusForms" aria-label="Print more forms">+</button><button type="button" onclick="window.print()">Print</button><span class="count">Maximum 4 different forms · no duplicates</span></div>
 <main class="sheet" id="printSheet"><?php foreach($forms as $i=>$a) renderVehicleForm($a,$i+1,count($forms)); ?></main>
 <script>
 (function(){
