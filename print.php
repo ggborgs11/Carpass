@@ -22,7 +22,7 @@ foreach($forms as $a){
  if ($me['role']==='manager' && $a['manager_id'] && (int)$a['manager_id']!==(int)$me['id']) { http_response_code(403); exit('Access denied.'); }
 }
 function ph($v): string { return htmlspecialchars((string)($v??''),ENT_QUOTES,'UTF-8'); }
-function renderVehicleForm(array $a,int $copy): void {
+function renderVehicleForm(array $a,int $copy,int $total): void {
  $distance=($a['gate_in_km']!==null && $a['gate_out_km']!==null)?number_format((float)$a['gate_in_km']-(float)$a['gate_out_km'],1).' KM':'';
  ?>
 <section class="copy print-form" data-form-index="<?=$copy?>">
@@ -55,7 +55,7 @@ function renderVehicleForm(array $a,int $copy): void {
 <div class="sign"><strong>Approved By: <?=ph($a['admin_name'])?></strong><br>Admin / Vehicle Assignment</div>
 <div class="sign"><strong>Guard Out: <?=ph($a['guard_out_name'])?><br>Guard In: <?=ph($a['guard_in_name'])?></strong><br>Gate Transaction Recorded By</div>
 </div>
-<div class="foot"><span>YUMEX PHILIPPINES CORPORATION · <?=ph($a['reference_no'])?></span><span>Form <?=$copy?> of <?=count($forms)?></span></div>
+<div class="foot"><span>YUMEX PHILIPPINES CORPORATION · <?=ph($a['reference_no'])?></span><span>Form <?=$copy?> of <?=$total?></span></div>
 </section>
 <?php } ?>
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Authority to Use Vehicle - Selected Forms</title><style>
@@ -66,7 +66,7 @@ body{font:7px Arial,sans-serif;color:#111;margin:0;background:#fff}
 .actions button{border:0;border-radius:5px;padding:8px 15px;background:#65afe8;color:#12395c;font-weight:bold;cursor:pointer}
 .actions .count{font-weight:bold;padding:0 8px}
 .sheet{height:291mm;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr));gap:2mm}
-.copy{height:144.5mm;border:.35mm solid #333;padding:2.2mm;position:relative;overflow:hidden;break-inside:avoid}
+.copy{width:100%;min-width:0;height:144.5mm;border:.35mm solid #333;padding:2.2mm;position:relative;overflow:hidden;break-inside:avoid}
 .copy:before{content:'';position:absolute;inset:0;background:url('assets/yumex-logo.svg') center 58%/70% auto no-repeat;opacity:.035;pointer-events:none}
 .copy>*{position:relative}
 .head{display:grid;grid-template-columns:24mm 1fr 20mm;gap:1mm;align-items:center;border-bottom:.25mm solid #777;padding-bottom:1.2mm}
@@ -89,7 +89,7 @@ body{font:7px Arial,sans-serif;color:#111;margin:0;background:#fff}
 @media print{.actions{display:none}.sheet{width:204mm;height:291mm}.copy{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
 </style></head><body>
 <div class="actions"><button type="button" onclick="if(history.length>1){history.back()}else{location.href='index.php?page=history'}">Back</button><button type="button" id="minusForms" aria-label="Print fewer forms">−</button><span class="count" id="formCount"><?=count($forms)?> form(s)</span><button type="button" id="plusForms" aria-label="Print more forms">+</button><button type="button" onclick="window.print()">Print</button><span class="count">Maximum 4 different forms · no duplicates</span></div>
-<main class="sheet" id="printSheet"><?php foreach($forms as $i=>$a) renderVehicleForm($a,$i+1); ?></main>
+<main class="sheet" id="printSheet"><?php foreach($forms as $i=>$a) renderVehicleForm($a,$i+1,count($forms)); ?></main>
 <script>
 (function(){
  const cards=[...document.querySelectorAll('.print-form')];
