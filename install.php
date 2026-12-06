@@ -2,7 +2,7 @@
 declare(strict_types=1);
 require __DIR__ . '/config.php';
 $pdo = db();
-$tables = ['users','vehicles','drivers','driver_attendance','applications','notifications'];
+$tables = ['users','departments','vehicles','drivers','driver_attendance','applications','notifications'];
 $missing = [];
 foreach ($tables as $t) {
     $q = $pdo->prepare("SHOW TABLES LIKE ?");
