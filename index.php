@@ -177,7 +177,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (strlen($name)<2) throw new RuntimeException('Department name must contain at least 2 characters.');
             if ($managerId) { $q=$pdo->prepare("SELECT id FROM users WHERE id=? AND role='manager' AND is_active=1"); $q->execute([$managerId]); if (!$q->fetchColumn()) throw new RuntimeException('Select an active Manager account.'); }
             $s=$pdo->prepare('INSERT INTO departments(department_name,manager_id) VALUES(?,?)'); $s->execute([$name,$managerId?:null]);
-            if ($managerId) { $q=$pdo->prepare('UPDATE users SET manager_id=? WHERE department=? AND is_active=1'); $q->execute([$managerId,$name]); }
+            if ($managerId) { $q=$pdo->prepare('UPDATE users SET manager_id=? WHERE department=? AND is_active=1 AND id<>?'); $q->execute([$managerId,$name,$managerId]); }
             flash('Department created and Manager assigned.');
         } elseif ($action === 'edit_department') {
             require_role(['admin','superadmin']);
@@ -188,6 +188,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!$oldName) throw new RuntimeException('Department not found.');
             $pdo->prepare('UPDATE departments SET department_name=?,manager_id=? WHERE id=?')->execute([$name,$managerId?:null,$id]);
             $pdo->prepare('UPDATE users SET department=?,manager_id=? WHERE department=?')->execute([$name,$managerId?:null,$oldName]);
+            $pdo->prepare("UPDATE applications SET manager_id=? WHERE department=? AND status='pending_manager'")->execute([$managerId?:null,$name]);
             flash('Department and assigned Manager updated.');
         } elseif ($action === 'add_user') {
             require_role(['admin','superadmin']);
@@ -209,7 +210,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $department=trim($_POST['department']??''); $managerId=departmentManagerId($pdo,$department) ?: ((int)($_POST['manager_id']??0) ?: null);
             $sql='UPDATE users SET full_name=?,username=?,department=?,role=?,manager_id=?';$p=[trim($_POST['full_name']),trim($_POST['username']),$department,$role,$managerId];
             if (($_POST['password']??'')!=='') {if(strlen($_POST['password'])<10) throw new RuntimeException('Password must be at least 10 characters.');$sql.=',password_hash=?';$p[]=password_hash($_POST['password'],PASSWORD_DEFAULT);}
-            $sql.=' WHERE id=?';$p[]=$id;$pdo->prepare($sql)->execute($p);flash('User account updated.');
+            $sql.=' WHERE id=?';$p[]=$id;$pdo->prepare($sql)->execute($p);
+            if ($oldRole==='manager' && $role!=='manager') { $pdo->prepare('UPDATE departments SET manager_id=NULL WHERE manager_id=?')->execute([$id]); $pdo->prepare('UPDATE users SET manager_id=NULL WHERE manager_id=?')->execute([$id]); $pdo->prepare("UPDATE applications SET manager_id=NULL WHERE manager_id=? AND status='pending_manager'")->execute([$id]); }
+            flash('User account updated.');
         } elseif ($action === 'delete_user') {
             require_role(['admin','superadmin']);$id=(int)($_POST['user_id']??0);
             if($id===user()['id']) throw new RuntimeException('You cannot deactivate your own account.');
