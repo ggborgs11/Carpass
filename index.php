@@ -129,22 +129,65 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             flash('Vehicle registered.');
         } elseif ($action === 'vehicle_status') {
             require_role(['admin','superadmin']);
-            $s=$pdo->prepare("UPDATE vehicles SET status=? WHERE id=?");$s->execute([$_POST['vehicle_status'],(int)$_POST['vehicle_id']]);flash('Vehicle status updated.');
+            $status=$_POST['vehicle_status']??'';
+            if (!in_array($status,['available','maintenance','inactive'],true)) throw new RuntimeException('Invalid vehicle status.');
+            $s=$pdo->prepare("UPDATE vehicles SET status=? WHERE id=?");$s->execute([$status,(int)$_POST['vehicle_id']]);flash('Vehicle status updated.');
+        } elseif ($action === 'edit_vehicle') {
+            require_role(['admin','superadmin']);
+            $s=$pdo->prepare('UPDATE vehicles SET car_name=?,brand=?,model_year=?,plate_no=?,vehicle_type=?,fuel_type=? WHERE id=?');
+            $s->execute([trim($_POST['car_name']),trim($_POST['brand']??''),trim($_POST['model_year']??''),strtoupper(trim($_POST['plate_no'])),trim($_POST['vehicle_type']??''),trim($_POST['fuel_type']??''),(int)$_POST['vehicle_id']]);
+            flash('Vehicle details updated.');
+        } elseif ($action === 'delete_vehicle') {
+            require_role(['admin','superadmin']);
+            $id=(int)$_POST['vehicle_id'];
+            $q=$pdo->prepare("SELECT COUNT(*) FROM applications WHERE assigned_vehicle_id=? AND status IN ('assigned','outside')");$q->execute([$id]);
+            if ((int)$q->fetchColumn()>0) throw new RuntimeException('Vehicle is currently assigned or outside.');
+            $pdo->prepare("UPDATE vehicles SET status='inactive' WHERE id=?")->execute([$id]);flash('Vehicle deactivated; trip history preserved.');
         } elseif ($action === 'add_driver') {
             require_role(['admin','superadmin']);
             $s=$pdo->prepare('INSERT INTO drivers(driver_name,employee_id,contact_no,license_no,license_expiry) VALUES(?,?,?,?,?)');
             $s->execute([trim($_POST['driver_name']),trim($_POST['employee_id']??''),trim($_POST['contact_no']??''),trim($_POST['license_no']??''),$_POST['license_expiry']?:null]);
             flash('Driver registered.');
+        } elseif ($action === 'edit_driver') {
+            require_role(['admin','superadmin']);
+            $s=$pdo->prepare('UPDATE drivers SET driver_name=?,employee_id=?,contact_no=?,license_no=?,license_expiry=? WHERE id=?');
+            $s->execute([trim($_POST['driver_name']),trim($_POST['employee_id']??''),trim($_POST['contact_no']??''),trim($_POST['license_no']??''),($_POST['license_expiry']??'')?:null,(int)$_POST['driver_id']]);
+            flash('Driver details updated.');
+        } elseif ($action === 'delete_driver') {
+            require_role(['admin','superadmin']);
+            $id=(int)$_POST['driver_id'];
+            $q=$pdo->prepare("SELECT COUNT(*) FROM applications WHERE assigned_driver_id=? AND status IN ('assigned','outside')");$q->execute([$id]);
+            if ((int)$q->fetchColumn()>0) throw new RuntimeException('Driver is assigned to an active trip.');
+            $pdo->prepare('UPDATE drivers SET active=0 WHERE id=?')->execute([$id]);flash('Driver deactivated; attendance and trip history preserved.');
         } elseif ($action === 'attendance') {
             require_role(['admin','superadmin']);
             $s=$pdo->prepare("INSERT INTO driver_attendance(driver_id,attendance_date,status,remarks,updated_by) VALUES(?,CURDATE(),?,?,?) ON DUPLICATE KEY UPDATE status=VALUES(status),remarks=VALUES(remarks),updated_by=VALUES(updated_by)");
             $s->execute([(int)$_POST['driver_id'],$_POST['attendance_status'],trim($_POST['remarks']??''),user()['id']]);flash('Driver attendance updated.');
         } elseif ($action === 'add_user') {
-            require_role(['superadmin']);
+            require_role(['admin','superadmin']);
             $role=$_POST['role']??'user';
-            if (!in_array($role,['user','manager','admin','guard','superadmin'],true)) throw new RuntimeException('Invalid role.');
+            $allowed=user()['role']==='superadmin'?['user','manager','admin','guard','superadmin']:['user','manager','guard'];
+            if (!in_array($role,$allowed,true)) throw new RuntimeException('You cannot create that role.');
+            $password=$_POST['password']??'';
+            if (strlen(trim($_POST['full_name']??''))<2 || strlen(trim($_POST['username']??''))<3 || strlen($password)<10) throw new RuntimeException('Name, username (3+ characters), and password (10+ characters) are required.');
             $s=$pdo->prepare('INSERT INTO users(full_name,username,password_hash,role,department,manager_id) VALUES(?,?,?,?,?,?)');
-            $s->execute([trim($_POST['full_name']),trim($_POST['username']),password_hash($_POST['password'],PASSWORD_DEFAULT),$role,trim($_POST['department']??''),($_POST['manager_id']??'')?:null]);flash('User account created.');
+            $s->execute([trim($_POST['full_name']),trim($_POST['username']),password_hash($password,PASSWORD_DEFAULT),$role,trim($_POST['department']??''),($_POST['manager_id']??'')?:null]);flash('User account created.');
+        } elseif ($action === 'edit_user') {
+            require_role(['admin','superadmin']);
+            $id=(int)($_POST['user_id']??0);$q=$pdo->prepare('SELECT role FROM users WHERE id=? AND is_active=1');$q->execute([$id]);$oldRole=$q->fetchColumn();
+            if (!$oldRole || $id===user()['id']) throw new RuntimeException('Account not found, inactive, or protected as your own account.');
+            if (user()['role']==='admin' && in_array($oldRole,['admin','superadmin'],true)) throw new RuntimeException('Admin cannot edit Admin or Superuser accounts.');
+            $role=$_POST['role']??'user';$allowed=user()['role']==='superadmin'?['user','manager','admin','guard','superadmin']:['user','manager','guard'];
+            if (!in_array($role,$allowed,true)) throw new RuntimeException('You cannot assign that role.');
+            $sql='UPDATE users SET full_name=?,username=?,department=?,role=?,manager_id=?';$p=[trim($_POST['full_name']),trim($_POST['username']),trim($_POST['department']??''),$role,($_POST['manager_id']??'')?:null];
+            if (($_POST['password']??'')!=='') {if(strlen($_POST['password'])<10) throw new RuntimeException('Password must be at least 10 characters.');$sql.=',password_hash=?';$p[]=password_hash($_POST['password'],PASSWORD_DEFAULT);}
+            $sql.=' WHERE id=?';$p[]=$id;$pdo->prepare($sql)->execute($p);flash('User account updated.');
+        } elseif ($action === 'delete_user') {
+            require_role(['admin','superadmin']);$id=(int)($_POST['user_id']??0);
+            if($id===user()['id']) throw new RuntimeException('You cannot deactivate your own account.');
+            $q=$pdo->prepare('SELECT role FROM users WHERE id=? AND is_active=1');$q->execute([$id]);$target=$q->fetchColumn();
+            if(!$target || $target==='superadmin' || (user()['role']==='admin' && $target==='admin')) throw new RuntimeException('You cannot deactivate this account.');
+            $pdo->prepare('UPDATE users SET is_active=0 WHERE id=?')->execute([$id]);flash('User account deactivated.');
         } elseif ($action === 'promote_manager') {
             require_role(['admin','superadmin']);
             $id=(int)($_POST['user_id']??0);
@@ -184,7 +227,7 @@ elseif($role==='manager') {$s=$pdo->prepare($appsSql." WHERE a.status='pending_m
 elseif($role==='guard') {$apps=$pdo->query($appsSql." WHERE a.status IN ('assigned','outside') ORDER BY a.created_at")->fetchAll();}
 else {$apps=$pdo->query($appsSql.' ORDER BY a.created_at DESC LIMIT 250')->fetchAll();}
 $vehicles=$pdo->query('SELECT * FROM vehicles ORDER BY car_name')->fetchAll();
-$drivers=$pdo->query('SELECT d.*,COALESCE(a.status,"present") attendance FROM drivers d LEFT JOIN driver_attendance a ON a.driver_id=d.id AND a.attendance_date=CURDATE() ORDER BY d.driver_name')->fetchAll();
+$drivers=$pdo->query('SELECT d.*,COALESCE(a.status,"present") attendance FROM drivers d LEFT JOIN driver_attendance a ON a.driver_id=d.id AND a.attendance_date=CURDATE() WHERE d.active=1 ORDER BY d.driver_name')->fetchAll();
 $outside=(int)$pdo->query("SELECT COUNT(*) FROM applications WHERE status='outside'")->fetchColumn();
 $availV=count(availableVehicles($pdo));$present=(int)$pdo->query("SELECT COUNT(*) FROM drivers d LEFT JOIN driver_attendance a ON a.driver_id=d.id AND a.attendance_date=CURDATE() WHERE d.active=1 AND COALESCE(a.status,'present')='present'")->fetchColumn();
 $absent=(int)$pdo->query("SELECT COUNT(*) FROM driver_attendance WHERE attendance_date=CURDATE() AND status='absent'")->fetchColumn();
@@ -244,7 +287,7 @@ $guardHistorySql.=" ORDER BY a.".$historySort." ".$historyDirection." LIMIT 1000
 $guardHistoryStmt=$pdo->prepare($guardHistorySql);$guardHistoryStmt->execute($historyParams);$guardHistoryRows=$guardHistoryStmt->fetchAll();
 ?><section class="card"><h3>Guard – Gate Transaction Records / History</h3><form method="get" class="row"><input type="hidden" name="page" value="history"><div class="field"><label>From Application Date</label><input type="date" name="from_date" value="<?=h($historyFrom)?>"></div><div class="field"><label>To Application Date</label><input type="date" name="to_date" value="<?=h($historyTo)?>"></div><div class="field"><label>Sort Date By</label><select name="sort_by"><option value="application_date" <?=$historySort==='application_date'?'selected':''?>>Application Date</option><option value="gate_out_time" <?=$historySort==='gate_out_time'?'selected':''?>>Gate Out Date</option><option value="gate_in_time" <?=$historySort==='gate_in_time'?'selected':''?>>Gate In Date</option></select></div><div class="field"><label>Order</label><select name="direction"><option value="desc" <?=$historyDirection==='DESC'?'selected':''?>>Newest First</option><option value="asc" <?=$historyDirection==='ASC'?'selected':''?>>Oldest First</option></select></div><div class="field"><label>&nbsp;</label><button>Apply Filter</button> <a class="btn" href="index.php?page=history">Reset</a></div></form><form method="post" action="print.php" target="_blank" id="multiPrintForm"><div class="row" style="align-items:center;margin:10px 0"><strong id="selectedFormCount">0 of 4 forms selected</strong><span class="muted">Select up to four different applications.</span><button type="submit" class="btn">Print Selected Forms</button></div><div class="tablewrap"><table><tr><th>Select</th><th>Reference / Application Date</th><th>Requester / Department</th><th>Vehicle / Driver</th><th>Route</th><th>Gate Out</th><th>Gate Out By</th><th>Gate In</th><th>Gate In By</th><th>KM Out</th><th>KM In</th><th>Trip KM</th><th>Status</th></tr><?php foreach($guardHistoryRows as $x):?><tr><td><input type="checkbox" class="print-form-choice" name="ids[]" value="<?=$x['id']?>"></td><td><a href="print.php?id=<?=$x['id']?>" target="_blank"><strong><?=h($x['reference_no'])?></strong></a><br><?=h($x['application_date'])?><br><a href="print.php?id=<?=$x['id']?>" target="_blank">View / Print Form</a></td><td><?=h($x['requester'])?><br><?=h($x['department'])?></td><td><?=h($x['car_name']??'Not assigned')?> / <?=h($x['driver_name']??'Not assigned')?></td><td><?=h($x['from_location'])?> → <?=h($x['destination'])?></td><td><?=h($x['gate_out_time']??'—')?></td><td><?=h($x['gate_out_guard']??'—')?></td><td><?=h($x['gate_in_time']??'—')?></td><td><?=h($x['gate_in_guard']??'—')?></td><td><?=h($x['gate_out_km']??'—')?></td><td><?=h($x['gate_in_km']??'—')?></td><td><?php if($x['gate_in_km']!==null && $x['gate_out_km']!==null):?><?=h(number_format((float)$x['gate_in_km']-(float)$x['gate_out_km'],1))?><?php else:?>—<?php endif;?></td><td><?=h(ucwords(str_replace('_',' ',$x['status'])))?></td></tr><?php endforeach;?><?php if(!$guardHistoryRows):?><tr><td colspan="12" class="muted">No records found for the selected dates.</td></tr><?php endif;?></table></div></form><script>(function(){const boxes=[...document.querySelectorAll(".print-form-choice")];const count=document.getElementById("selectedFormCount");const form=document.getElementById("multiPrintForm");function update(){const n=boxes.filter(b=>b.checked).length;count.textContent=n+" of 4 forms selected";boxes.forEach(b=>{b.disabled=!b.checked&&n>=4;});}boxes.forEach(b=>b.addEventListener("change",update));form.addEventListener("submit",function(e){const n=boxes.filter(b=>b.checked).length;if(!n||n>4){e.preventDefault();alert("Select at least one and no more than four different forms.");}});update();})();</script><button onclick="window.print()">Print History</button></section><?php endif;?>
 <?php if($page==='users' && in_array($role,['admin','superadmin'])):?><section id="users" class="card"><h3>User Account Management</h3>
-<?php if($role==='superadmin'):?><form method="post"><input type="hidden" name="csrf" value="<?=h(csrf())?>"><input type="hidden" name="action" value="add_user"><div class="row"><div class="field"><label>Full Name</label><input name="full_name" required></div><div class="field"><label>Username</label><input name="username" required></div><div class="field"><label>Temporary Password</label><input type="password" name="password" minlength="10" required></div><div class="field"><label>Role</label><select name="role"><?php foreach(['user','manager','admin','guard','superadmin'] as $r):?><option value="<?=$r?>"><?=$r?></option><?php endforeach;?></select></div><div class="field"><label>Department</label><input name="department"></div><div class="field"><label>Assigned Manager (optional)</label><select name="manager_id"><option value="">Use default active Manager</option><?php foreach($pdo->query("SELECT id,full_name FROM users WHERE role='manager' AND is_active=1 ORDER BY full_name") as $m):?><option value="<?=$m['id']?>"><?=h($m['full_name'])?></option><?php endforeach;?></select></div></div><button>Create Account</button></form><?php endif;?>
+<form method="post"><input type="hidden" name="csrf" value="<?=h(csrf())?>"><input type="hidden" name="action" value="add_user"><div class="row"><div class="field"><label>Full Name</label><input name="full_name" required></div><div class="field"><label>Username</label><input name="username" required></div><div class="field"><label>Temporary Password</label><input type="password" name="password" minlength="10" required></div><div class="field"><label>Role</label><select name="role"><?php foreach(($role==='superadmin'?['user','manager','admin','guard','superadmin']:['user','manager','guard']) as $r):?><option value="<?=$r?>"><?=$r?></option><?php endforeach;?></select></div><div class="field"><label>Department</label><input name="department"></div><div class="field"><label>Assigned Manager (optional)</label><select name="manager_id"><option value="">Use default active Manager</option><?php foreach($pdo->query("SELECT id,full_name FROM users WHERE role='manager' AND is_active=1 ORDER BY full_name") as $m):?><option value="<?=$m['id']?>"><?=h($m['full_name'])?></option><?php endforeach;?></select></div></div><button>Create Account</button></form><?php endif;?>
 <h4>Registered Accounts</h4><div class="tablewrap"><table><tr><th>Name</th><th>Username</th><th>Department</th><th>Current Role</th><th>Action</th></tr><?php foreach($pdo->query("SELECT id,full_name,username,department,role FROM users WHERE is_active=1 ORDER BY full_name") as $account):?><tr><td><?=h($account['full_name'])?></td><td><?=h($account['username'])?></td><td><?=h($account['department'])?></td><td><?=h(strtoupper($account['role']))?></td><td><?php if($account['role']==='user'):?><form method="post"><input type="hidden" name="csrf" value="<?=h(csrf())?>"><input type="hidden" name="action" value="promote_manager"><input type="hidden" name="user_id" value="<?=$account['id']?>"><button>Promote to Manager</button></form><?php else:?><span class="muted">—</span><?php endif;?></td></tr><?php endforeach;?></table></div><p class="muted small">Only Admin / Super Admin can promote End Users to Manager. Public registration always creates an End User account.</p></section><?php endif;?>
 
 <?php if($page==='dashboard'):?><section id="notifications" class="card"><h3>Notifications</h3><form method="post"><input type="hidden" name="csrf" value="<?=h(csrf())?>"><input type="hidden" name="action" value="mark_read"><button class="secondary">Mark All as Read</button></form><?php foreach($notifs as $n):?><p><span class="pill <?=$n['is_read']?'':'blue'?>"><?=$n['is_read']?'Read':'New'?></span> <?=h($n['message'])?> <span class="muted small"><?=h($n['created_at'])?></span></p><?php endforeach;?></section><?php endif;?>
