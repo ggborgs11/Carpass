@@ -187,8 +187,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $q=$pdo->prepare('SELECT department_name FROM departments WHERE id=?'); $q->execute([$id]); $oldName=$q->fetchColumn();
             if (!$oldName) throw new RuntimeException('Department not found.');
             $pdo->prepare('UPDATE departments SET department_name=?,manager_id=? WHERE id=?')->execute([$name,$managerId?:null,$id]);
-            $pdo->prepare('UPDATE users SET department=?,manager_id=? WHERE department=?')->execute([$name,$managerId?:null,$oldName]);
-            $pdo->prepare("UPDATE applications SET manager_id=? WHERE department=? AND status='pending_manager'")->execute([$managerId?:null,$name]);
+            $pdo->prepare('UPDATE users SET department=?,manager_id=? WHERE department=? AND (? IS NULL OR id<>?)')->execute([$name,$managerId?:null,$oldName,$managerId?:null,$managerId]);
+            $pdo->prepare("UPDATE applications SET department=?,manager_id=? WHERE department=? AND status='pending_manager'")->execute([$name,$managerId?:null,$oldName]);
             flash('Department and assigned Manager updated.');
         } elseif ($action === 'add_user') {
             require_role(['admin','superadmin']);
