@@ -76,23 +76,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $s->execute([$ref,user()['id'],$dept,$date,$from,$to,$purpose,$time,isset($_POST['gasoline'])?1:0,isset($_POST['oil'])?1:0,isset($_POST['others'])?1:0,trim($_POST['others_detail']??''),$managerId]);
             $id=(int)$pdo->lastInsertId();
             if ($managerId) notify($pdo,(int)$managerId,"New vehicle application {$ref} requires your review.",$id);
-            flash("Application {$ref} submitted for Manager approval.");
+            $admins=$pdo->query("SELECT id FROM users WHERE role IN ('admin','superadmin') AND is_active=1")->fetchAll(PDO::FETCH_COLUMN);
+            foreach($admins as $aid) notify($pdo,(int)$aid,"New vehicle application {$ref} is awaiting Manager approval. Admin may approve as a fallback if the Department Manager is unavailable.",$id);
+            flash("Application {$ref} submitted for Department Manager approval. Admin can also approve if the Manager is unavailable.");
         } elseif ($action === 'decision') {
-            require_role(['manager','superadmin']);
+            require_role(['manager','admin','superadmin']);
             $id=(int)$_POST['application_id']; $decision=$_POST['decision']??'';
             $s=$pdo->prepare("SELECT * FROM applications WHERE id=? AND status='pending_manager'"); $s->execute([$id]); $a=$s->fetch();
             if (!$a) throw new RuntimeException('Application is no longer pending.');
-            if ($a['manager_id'] && (int)$a['manager_id'] !== user()['id'] && user()['role']!=='superadmin') throw new RuntimeException('This application is assigned to another Manager.');
+            if (user()['role']==='manager' && $a['manager_id'] && (int)$a['manager_id'] !== user()['id']) throw new RuntimeException('This application is assigned to another Manager. Admin can approve it if the Manager is unavailable.');
             if (!in_array($decision,['approve','reject'],true)) throw new RuntimeException('Invalid decision.');
             $status=$decision==='approve'?'pending_admin':'rejected';
             $remarks=trim($_POST['manager_remarks']??'');
             $q=$pdo->prepare('UPDATE applications SET status=?,manager_remarks=?,manager_decision_at=NOW() WHERE id=?');
             $q->execute([$status,$remarks,$id]);
+            $decisionBy=user()['role']==='manager'?'Department Manager':'Admin';
             if ($decision==='approve') {
                 $admins=$pdo->query("SELECT id FROM users WHERE role IN ('admin','superadmin') AND is_active=1")->fetchAll(PDO::FETCH_COLUMN);
-                foreach($admins as $aid) notify($pdo,(int)$aid,"Application {$a['reference_no']} approved by Manager; vehicle assignment required.",$id);
-            } else notify($pdo,(int)$a['requester_id'],"Application {$a['reference_no']} was rejected. ".$remarks,$id);
-            flash('Manager decision saved.');
+                foreach($admins as $aid) if ((int)$aid !== user()['id']) notify($pdo,(int)$aid,"Application {$a['reference_no']} approved by {$decisionBy}; vehicle assignment required.",$id);
+                notify($pdo,(int)$a['requester_id'],"Your Car Pass {$a['reference_no']} was approved by {$decisionBy} and is now awaiting vehicle assignment.",$id);
+            } else notify($pdo,(int)$a['requester_id'],"Application {$a['reference_no']} was rejected by {$decisionBy}. ".$remarks,$id);
+            flash($decisionBy.' decision saved.');
         } elseif ($action === 'assign') {
             require_role(['admin','superadmin']);
             $id=(int)$_POST['application_id']; $driver=(int)$_POST['driver_id']; $vehicle=(int)$_POST['vehicle_id'];
@@ -280,7 +284,7 @@ $pendingAdmin=(int)$pdo->query("SELECT COUNT(*) FROM applications WHERE status='
 <div class="card"><h3><?= $role==='manager'?'Applications Awaiting Your Review':($role==='guard'?'Gate Out / Gate In Queue':($role==='user'?'My Applications':'Vehicle Applications & Live Status'))?></h3><div class="tablewrap"><table><thead><tr><th>Reference / Date</th><th>Requester / Department</th><th>Route / Purpose</th><th>Departure</th><th>Vehicle / Driver</th><th>Status</th><th>Action</th></tr></thead><tbody>
 <?php foreach($apps as $a):?><tr><td><strong><?=h($a['reference_no'])?></strong><br><?=h($a['application_date'])?></td><td><?=h($a['requester'])?><br><span class="muted"><?=h($a['department'])?></span></td><td><?=h($a['from_location'])?> → <?=h($a['destination'])?><br><span class="muted"><?=h($a['purpose'])?></span></td><td><?=h(substr($a['departure_time'],0,5))?></td><td><?=h($a['car_name']??'Not assigned')?> <?=h($a['plate_no']??'')?><br><?=h($a['driver_name']??'')?></td><td><span class="pill <?=in_array($a['status'],['completed','pending_admin'])?'green':(in_array($a['status'],['rejected','cancelled'])?'red':'yellow')?>"><?=h(str_replace('_',' ',$a['status']))?></span><?php if($a['manager_remarks']):?><div class="small muted">Manager: <?=h($a['manager_remarks'])?></div><?php endif;?></td><td>
 <a class="btn" href="print.php?id=<?=$a['id']?>" target="_blank">View / Print Form</a>
-<?php if(in_array($role,['manager','superadmin']) && $a['status']==='pending_manager'):?><form method="post"><input type="hidden" name="csrf" value="<?=h(csrf())?>"><input type="hidden" name="action" value="decision"><input type="hidden" name="application_id" value="<?=$a['id']?>"><input name="manager_remarks" placeholder="Optional remarks"><button name="decision" value="approve">Approve</button><button class="danger" name="decision" value="reject">Reject</button></form>
+<?php if(in_array($role,['manager','admin','superadmin']) && $a['status']==='pending_manager' && ($role!=='manager' || !$a['manager_id'] || (int)$a['manager_id']===(int)$me['id'])):?><form method="post"><input type="hidden" name="csrf" value="<?=h(csrf())?>"><input type="hidden" name="action" value="decision"><input type="hidden" name="application_id" value="<?=$a['id']?>"><input name="manager_remarks" placeholder="<?=in_array($role,['admin','superadmin'])?'Optional approval / rejection remarks (Admin fallback)':'Optional remarks'?>"><button name="decision" value="approve">Approve<?=in_array($role,['admin','superadmin'])?' (Admin)':''?></button><button class="danger" name="decision" value="reject">Reject<?=in_array($role,['admin','superadmin'])?' (Admin)':''?></button></form>
 <?php elseif(in_array($role,['admin','superadmin']) && $a['status']==='pending_admin'):?><form method="post"><input type="hidden" name="csrf" value="<?=h(csrf())?>"><input type="hidden" name="action" value="assign"><input type="hidden" name="application_id" value="<?=$a['id']?>"><select name="driver_id" required><option value="">Select available driver</option><?php foreach(availableDrivers($pdo) as $d):?><option value="<?=$d['id']?>"><?=h($d['driver_name'])?></option><?php endforeach;?></select><select name="vehicle_id" required><option value="">Select available vehicle</option><?php foreach(availableVehicles($pdo) as $v):?><option value="<?=$v['id']?>"><?=h($v['car_name'].' / '.$v['plate_no'])?></option><?php endforeach;?></select><button>Assign & Send to Guard</button></form>
 <?php elseif(in_array($role,['guard','admin','superadmin']) && $a['status']==='assigned'):?><form method="post"><input type="hidden" name="csrf" value="<?=h(csrf())?>"><input type="hidden" name="action" value="gate_out"><input type="hidden" name="application_id" value="<?=$a['id']?>"><input type="number" step="0.1" min="0" name="gate_out_km" placeholder="Starting KM" required><div class="small muted">Recorded by: <strong><?=h($me['name'])?></strong></div><button>Confirm Gate Out</button></form>
 <?php elseif(in_array($role,['guard','admin','superadmin']) && $a['status']==='outside'):?><div class="small">Out: <?=h($a['gate_out_time'])?><br>Start KM: <?=h($a['gate_out_km'])?><br>Gate Out By: <strong><?=h($a['gate_out_guard']??'—')?></strong><br>Gate In By: <strong><?=h($me['name'])?></strong></div><form method="post"><input type="hidden" name="csrf" value="<?=h(csrf())?>"><input type="hidden" name="action" value="gate_in"><input type="hidden" name="application_id" value="<?=$a['id']?>"><input type="number" step="0.1" min="0" name="gate_in_km" placeholder="Ending KM" required><div class="small muted">Recorded by: <strong><?=h($me['name'])?></strong></div><button>Confirm Gate In</button></form>
