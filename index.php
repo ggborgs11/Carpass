@@ -243,6 +243,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $me=user();
+if (defined('YPC_SSO_ENABLED') && YPC_SSO_ENABLED && $me && ($_SESSION['auth_source']??'')!=='ypc_sso') {
+    $_SESSION=[]; session_destroy();
+    header('Location: '.rtrim(YPC_PORTAL_URL,'/').'/auth.php?action=login&next=carpass'); exit;
+}
 $flash=$_SESSION['flash']??'';unset($_SESSION['flash']);
 if (!$me):
 ?><!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Carpass Login / Registration</title><style>body{font:15px Arial;background:#f3f8fd;display:grid;place-items:center;min-height:100vh;margin:0;position:relative}body:before{content:'';position:fixed;inset:0;background:url('assets/yumex-logo.svg') center/ min(68vw,650px) auto no-repeat;opacity:.045;pointer-events:none}.panel{position:relative;background:white;padding:32px;border-radius:15px;width:min(420px,92%);box-shadow:0 10px 35px #152b4518}input,button{width:100%;box-sizing:border-box;padding:12px;margin:8px 0;border:1px solid #ccd4df;border-radius:8px}button,.btn{background:#62a9e4;color:white;border:0;font-weight:bold;text-align:center;text-decoration:none;display:block;padding:12px;border-radius:8px;margin-top:8px}.secondary{background:#667085}.msg{color:#b42318}</style></head><body><div class="panel"><img src="assets/yumex-logo.svg" alt="Yumex" style="display:block;width:100%;max-width:300px;height:auto;margin:0 auto 18px"><h2>Yumex Vehicle Management</h2><p>Authority to Use Vehicle</p><?php if($flash):?><p class="msg"><?=h($flash)?></p><?php endif;?>
