@@ -1,5 +1,8 @@
 <?php
 declare(strict_types=1);
+ini_set('session.use_strict_mode', '1');
+session_name('CARPASSSESSID');
+session_set_cookie_params(['lifetime'=>0,'path'=>'/','secure'=>!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS']!=='off','httponly'=>true,'samesite'=>'Lax']);
 session_start();
 require __DIR__ . '/config.php';
 $pdo = db();
@@ -41,6 +44,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = $_POST['action'] ?? '';
     try {
         if ($action === 'login') {
+            if (defined('YPC_SSO_ENABLED') && YPC_SSO_ENABLED) { header('Location: '.rtrim(YPC_PORTAL_URL,'/').'/auth.php?action=login&next=carpass'); exit; }
             $s=$pdo->prepare('SELECT * FROM users WHERE username=? AND is_active=1 LIMIT 1');
             $s->execute([trim($_POST['username'] ?? '')]); $u=$s->fetch();
             if ($u && password_verify($_POST['password'] ?? '', $u['password_hash'])) {
@@ -49,6 +53,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             flash('Invalid username or password.');
         } elseif ($action === 'register') {
+            if (defined('YPC_SSO_ENABLED') && YPC_SSO_ENABLED) throw new RuntimeException('Registration is managed centrally by YPC IT. Please contact IT for account activation.');
             $name=trim($_POST['full_name']??'');
             $username=trim($_POST['username']??'');
             $password=$_POST['password']??'';
@@ -238,10 +243,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $me=user();
+if (defined('YPC_SSO_ENABLED') && YPC_SSO_ENABLED && $me && ($_SESSION['auth_source']??'')!=='ypc_sso') {
+    $_SESSION=[]; session_destroy();
+    header('Location: '.rtrim(YPC_PORTAL_URL,'/').'/auth.php?action=login&next=carpass'); exit;
+}
 $flash=$_SESSION['flash']??'';unset($_SESSION['flash']);
 if (!$me):
 ?><!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Carpass Login / Registration</title><style>body{font:15px Arial;background:#f3f8fd;display:grid;place-items:center;min-height:100vh;margin:0;position:relative}body:before{content:'';position:fixed;inset:0;background:url('assets/yumex-logo.svg') center/ min(68vw,650px) auto no-repeat;opacity:.045;pointer-events:none}.panel{position:relative;background:white;padding:32px;border-radius:15px;width:min(420px,92%);box-shadow:0 10px 35px #152b4518}input,button{width:100%;box-sizing:border-box;padding:12px;margin:8px 0;border:1px solid #ccd4df;border-radius:8px}button,.btn{background:#62a9e4;color:white;border:0;font-weight:bold;text-align:center;text-decoration:none;display:block;padding:12px;border-radius:8px;margin-top:8px}.secondary{background:#667085}.msg{color:#b42318}</style></head><body><div class="panel"><img src="assets/yumex-logo.svg" alt="Yumex" style="display:block;width:100%;max-width:300px;height:auto;margin:0 auto 18px"><h2>Yumex Vehicle Management</h2><p>Authority to Use Vehicle</p><?php if($flash):?><p class="msg"><?=h($flash)?></p><?php endif;?>
-<?php if(($_GET['page']??'')==='register'):?><h3>Create End User Account</h3><form method="post"><input type="hidden" name="csrf" value="<?=h(csrf())?>"><input type="hidden" name="action" value="register"><input name="full_name" placeholder="Full Name" required minlength="2"><input name="username" placeholder="Username (minimum 3 characters)" required minlength="3"><input name="department" placeholder="Department"><input type="password" name="password" placeholder="Password (minimum 10 characters)" required minlength="10"><button>Register</button></form><a class="btn secondary" href="index.php">Back to Sign In</a>
+<?php if(defined('YPC_SSO_ENABLED') && YPC_SSO_ENABLED):?><p>Use your YPC account to access Carpass.</p><a class="btn" href="<?=h(rtrim(YPC_PORTAL_URL,'/').'/auth.php?action=login&next=carpass')?>">Sign in with YPC</a><p class="msg">Need an account? Contact IT.</p>
+<?php elseif(($_GET['page']??'')==='register'):?><h3>Create End User Account</h3><form method="post"><input type="hidden" name="csrf" value="<?=h(csrf())?>"><input type="hidden" name="action" value="register"><input name="full_name" placeholder="Full Name" required minlength="2"><input name="username" placeholder="Username (minimum 3 characters)" required minlength="3"><input name="department" placeholder="Department"><input type="password" name="password" placeholder="Password (minimum 10 characters)" required minlength="10"><button>Register</button></form><a class="btn secondary" href="index.php">Back to Sign In</a>
 <?php else:?><form method="post"><input type="hidden" name="csrf" value="<?=h(csrf())?>"><input type="hidden" name="action" value="login"><input name="username" placeholder="Username" required><input type="password" name="password" placeholder="Password" required><button>Sign In</button></form><a class="btn secondary" href="index.php?page=register">Register New Account</a><?php endif;?></div></body></html><?php exit; endif;
 
 $role=$me['role']; $today=date('Y-m-d');
