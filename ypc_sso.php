@@ -32,6 +32,8 @@ try {
         ->execute([(int)$ticket['ypc_user_id'],(string)$user['username'],$_SERVER['REMOTE_ADDR']??null,substr($_SERVER['HTTP_USER_AGENT']??'',0,255)]);
     $identity->commit();
     session_regenerate_id(true);
+    $_SESSION=[];
+    $_SESSION['auth_source']='ypc_sso';
     $_SESSION['user']=['id'=>(int)$user['id'],'name'=>$user['full_name'],'role'=>$user['role'],'department'=>$user['department'],'manager_id'=>(int)($user['manager_id']??0)];
     header('Referrer-Policy: no-referrer');
     header('Location: index.php'); exit;
