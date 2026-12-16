@@ -2,9 +2,12 @@
 declare(strict_types=1);
 
 require __DIR__ . '/config.php';
+header('Cache-Control: no-store, private');
+header('Referrer-Policy: no-referrer');
 if (!defined('YPC_SSO_ENABLED') || !YPC_SSO_ENABLED) { http_response_code(404); exit('YPC sign-in is not enabled.'); }
 if (!defined('YPC_ID_DB_HOST') || !defined('YPC_ID_DB_NAME') || !defined('YPC_ID_DB_USER') || !defined('YPC_ID_DB_PASS')) { http_response_code(500); exit('YPC identity database is not configured.'); }
 if (session_status() !== PHP_SESSION_ACTIVE) {
+    ini_set('session.use_strict_mode', '1');
     session_name('CARPASSSESSID');
     $secure = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
     session_set_cookie_params(['httponly'=>true,'secure'=>$secure,'samesite'=>'Lax']);
